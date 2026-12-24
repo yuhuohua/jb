@@ -7,6 +7,36 @@ function maskUid(uid) {
     return s.length > 8 ? `${s.slice(0, 4)}***${s.slice(-4)}` : s;
 }
 
+function readArgs() {
+    const out = {};
+    try {
+        if (typeof $argument === "undefined" || $argument === null) return out;
+        if (typeof $argument === "string") {
+            for (const part of $argument.split("&")) {
+                const i = part.indexOf("=");
+                if (i > 0) out[part.slice(0, i).trim()] = part.slice(i + 1).trim();
+            }
+        } else if (typeof $argument === "object") {
+            for (const k of Object.keys($argument)) out[k] = String($argument[k]);
+        }
+    } catch (e) {}
+    return out;
+}
+
+function orderedAccountKeys(accounts) {
+    return Object.keys(accounts)
+        .map((key, i) => {
+            const n = Number(accounts[key] && accounts[key].order);
+            return {
+                key,
+                i,
+                order: Number.isInteger(n) && n > 0 ? n : Number.MAX_SAFE_INTEGER
+            };
+        })
+        .sort((a, b) => (a.order !== b.order ? a.order - b.order : a.i - b.i))
+        .map((x) => x.key);
+}
+
 function pickNumber(obj, keys) {
     if (!obj || typeof obj !== "object") return null;
     for (const k of keys) {
@@ -174,8 +204,65 @@ function checkinOne(account) {
     } catch (e) {
         accounts = {};
     }
+    if (!accounts || typeof accounts !== "object" || Array.isArray(accounts)) accounts = {};
 
-    const list = Object.values(accounts);
+    const args = readArgs();
+    const clearRaw = String(args.clear === undefined ? "" : args.clear).trim();
+
+    if (clearRaw !== "") {
+        const keys = orderedAccountKeys(accounts);
+
+        if (!/^\d+$/.test(clearRaw)) {
+            $notification.post(
+                "⚠️ WorkBuddy：清空账号参数无效",
+                `当前值：${clearRaw}`,
+                "请填写 0（清空全部）、1（清除账号 1）、2（清除账号 2）……；正常每日签到请把「清空账号」留空。"
+            );
+            $done();
+            return;
+        }
+
+        const clearVal = Number(clearRaw);
+
+        if (clearVal === 0) {
+            const removed = keys.length;
+            for (const key of keys) delete accounts[key];
+            $persistentStore.write(JSON.stringify(accounts), WB_STORE_KEY);
+            $notification.post(
+                "🧹 WorkBuddy：已清空全部账号",
+                removed > 0 ? `共移除 ${removed} 个账号` : "当前没有已保存账号",
+                "把模块参数「清空账号」改回留空后，打开 WorkBuddy App 可重新抓取账号。"
+            );
+            $done();
+            return;
+        }
+
+        const targetKey = keys[clearVal - 1];
+        if (!targetKey) {
+            $notification.post(
+                "⚠️ WorkBuddy：没有第 " + clearVal + " 个账号",
+                `当前共 ${keys.length} 个账号`,
+                keys.length > 0
+                    ? `可填 1～${keys.length} 清除对应账号，填 0 清空全部；正常签到请把「清空账号」留空。`
+                    : "当前没有已保存账号；正常签到请把「清空账号」留空。"
+            );
+            $done();
+            return;
+        }
+
+        const removedAcc = accounts[targetKey] || {};
+        delete accounts[targetKey];
+        $persistentStore.write(JSON.stringify(accounts), WB_STORE_KEY);
+        $notification.post(
+            "🧹 WorkBuddy：已清除账号 " + clearVal,
+            `UID: ${maskUid(removedAcc.uid || targetKey)} · 剩余 ${keys.length - 1} 个`,
+            "把模块参数「清空账号」改回留空后，其他账号会继续每日签到；需要重新添加时打开 WorkBuddy App 即可。"
+        );
+        $done();
+        return;
+    }
+
+    const list = orderedAccountKeys(accounts).map((key) => accounts[key]);
     if (list.length === 0) {
         $notification.post(
             "WorkBuddy 自动签到",
@@ -187,9 +274,9 @@ function checkinOne(account) {
     }
 
     const results = [];
-    for (const acc of list) {
-        const res = await checkinOne(acc);
-        results.push(res);
+    for (let i = 0; i < list.length; i++) {
+        const res = await checkinOne(list[i]);
+        results.push(`#${i + 1} ${res}`);
     }
 
     $notification.post(
